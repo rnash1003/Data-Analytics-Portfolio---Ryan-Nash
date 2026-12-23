@@ -7,15 +7,15 @@ This project predicts daily reservation cancellations at a fine dining restauran
 76 days of reservation data, split in date order: the first 53 days for training and the last 23 for testing. The data is private and not included.
 
 ## Poisson Regression
-![Poisson: actual vs predicted](Poisson%20Restaurant%20Model.png)
+![Poisson: actual vs predicted](images/Poisson%20Restaurant%20Model.png)
 
 ## Random Forest
-![Random forest: actual vs predicted](Random%20Forest%20Model.png)
+![Random forest: actual vs predicted](images/Random%20Forest%20Model.png)
 
 ## Gradient Boosting
-![GBM: actual vs predicted](GBM%20Poisson%20Model.png)
+![GBM: actual vs predicted](images/GBM%20Poisson%20Model.png)
 
-![GBM: selecting the number of trees](GBM%20Restaurant%20Model.png)
+![GBM: selecting the number of trees](images/GBM%20Restaurant%20Model.png)
 
 ## Results
 | Model | RMSE | R² | MAE |
