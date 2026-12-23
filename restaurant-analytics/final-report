@@ -1,104 +1,27 @@
-"""Fine Dining Reservation Cancellation Modeling.
+# Fine Dining Reservation Cancellation Modeling
 
-Predicts cancellations per day from day of week using Poisson regression,
-random forest and gradient boosting.
-"""
-import matplotlib.pyplot as plt
-import numpy as np
-import pandas as pd
-from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.linear_model import PoissonRegressor
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.model_selection import KFold
+This project predicts daily reservation cancellations at a fine dining restaurant, using day of week as the predictor. I compared three models built in R: Poisson regression, random forest and gradient boosting (GBM).
 
-DATA_FILE = "Alo Reservation Data.xlsx"
-SHEET = "Daily Reservation Data"
-DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-SEED = 123
+## Data
+76 days of reservation data, split in date order: the first 53 days for training and the last 23 for testing. The data is private and not included.
 
-# ---- Load and prepare ----
-df = pd.read_excel(DATA_FILE, sheet_name=SHEET)
-df.columns = df.columns.str.strip().str.lower().str.replace(r"[^0-9a-z]+", "_", regex=True)
-df["date"] = pd.to_datetime(df["date"])
-df["cancellations"] = pd.to_numeric(df["cancellations"], errors="coerce")
-df = df.dropna(subset=["date", "cancellations"]).sort_values("date").reset_index(drop=True)
+## Poisson Regression
+![Poisson: actual vs predicted](Poisson%20Restaurant%20Model.png)
 
+## Random Forest
+![Random forest: actual vs predicted](Random%20Forest%20Model.png)
 
-def features(dates):
-    """Return day of week as one-hot columns and as a 0-6 code (Sunday = 0)."""
-    day = pd.Categorical(dates.dt.day_name(), categories=DAYS, ordered=True)
-    return pd.get_dummies(day, dtype=float), pd.DataFrame({"day_of_week": day.codes})
+## Gradient Boosting
+![GBM: actual vs predicted](GBM%20Poisson%20Model.png)
 
+![GBM: selecting the number of trees](GBM%20Restaurant%20Model.png)
 
-onehot, ordinal = features(df["date"])
-y = df["cancellations"]
-print(y.describe())
+## Results
+| Model | RMSE | R² | MAE |
+|---|---|---|---|
+| Poisson Regression | 10.056 | 0.036 | 7.536 |
+| Random Forest | 10.027 | 0.042 | 7.544 |
+| GBM (Poisson) | 10.565 | -0.064 | 8.428 |
 
-# ---- 70/30 split: most recent 30% held out ----
-n_train = int(0.7 * len(df))
-train, test = slice(0, n_train), slice(n_train, len(df))
-print(f"Train days: {n_train}, test days: {len(df) - n_train}")
-
-# ---- Model 1: Poisson regression (no regularization) ----
-pois = PoissonRegressor(alpha=0, max_iter=1000).fit(onehot[train], y[train])
-
-# ---- Model 2: random forest ----
-rf = RandomForestRegressor(n_estimators=500, min_samples_split=6, random_state=SEED)
-rf.fit(ordinal[train], y[train])
-
-
-# ---- Model 3: gradient boosting, tree count chosen by 5-fold CV ----
-def make_gbm(n_trees):
-    return HistGradientBoostingRegressor(
-        loss="poisson", learning_rate=0.01, max_depth=2, min_samples_leaf=5,
-        max_iter=n_trees, early_stopping=False, random_state=SEED)
-
-
-X_tr, y_tr = ordinal[train], y[train]
-cv_error = np.zeros(1000)
-for fit_idx, val_idx in KFold(5, shuffle=True, random_state=SEED).split(X_tr):
-    model = make_gbm(1000).fit(X_tr.iloc[fit_idx], y_tr.iloc[fit_idx])
-    actual = y_tr.iloc[val_idx].to_numpy()
-    for i, pred in enumerate(model.staged_predict(X_tr.iloc[val_idx])):
-        cv_error[i] += np.mean(pred - actual * np.log(pred))  # Poisson loss
-best_iter = int(cv_error.argmin()) + 1
-print("Best number of trees:", best_iter)
-gbm = make_gbm(best_iter).fit(X_tr, y_tr)
-
-# ---- Evaluate and plot ----
-models = {
-    "Poisson Regression": (pois, onehot),
-    "Random Forest": (rf, ordinal),
-    "Gradient Boosting (Poisson)": (gbm, ordinal),
-}
-files = ["poisson-model.png", "random-forest-model.png", "gbm-model.png"]
-results = []
-for (name, (model, X)), filename in zip(models.items(), files):
-    pred = model.predict(X[test])
-    results.append({"Model": name,
-                    "RMSE": np.sqrt(mean_squared_error(y[test], pred)),
-                    "R2": r2_score(y[test], pred),
-                    "MAE": mean_absolute_error(y[test], pred)})
-
-    plt.figure(figsize=(9, 5))
-    plt.plot(df["date"][test], y[test], label="Actual")
-    plt.plot(df["date"][test], pred, "--", label="Predicted")
-    plt.title(f"{name}: Actual vs Predicted Cancellations (Test Set)")
-    plt.xlabel("Date")
-    plt.ylabel("Cancellations")
-    plt.legend()
-    plt.gcf().autofmt_xdate()
-    plt.tight_layout()
-    plt.savefig(filename, dpi=150)
-    plt.close()
-
-print(pd.DataFrame(results).round(3).to_string(index=False))
-
-# ---- Predict specific future dates ----
-future = pd.DataFrame({"date": pd.to_datetime(["2025-12-02", "2025-12-03"])})
-f_onehot, f_ordinal = features(future["date"])
-future["day_of_week"] = future["date"].dt.day_name()
-future["pred_poisson"] = pois.predict(f_onehot)
-future["pred_rf"] = rf.predict(f_ordinal)
-future["pred_gbm"] = gbm.predict(f_ordinal)
-print(future.round(2).to_string(index=False))
+## Takeaways
+Day of week alone did not reliably predict cancellations. Next, I would add party size, booking lead time, weather and holidays.
