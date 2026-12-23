@@ -1,0 +1,277 @@
+---
+title: "Fine Dining Reservation Cancellation Modeling"
+author: "Ryan Nash"
+date: "2025-11-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+# Setup
+
+This document fits three models (Poisson, Random Forest, GBM) to predict the **number of cancellations per day** using **day of week** as a predictor.
+
+```{r}
+library(tidyverse)
+library(readxl)
+library(lubridate)
+library(janitor)
+library(randomForest)
+library(gbm)
+library(MASS)      # for Poisson tools
+library(knitr)     # for tables
+set.seed(123)
+```
+
+```{r}
+reservations_raw <- read_excel("C:/Users/smile/OneDrive/Documents/Alo Reservation Data.xlsx", sheet = "Daily Reservation Data") %>%
+clean_names()
+
+# Inspect column names quickly
+names(reservations_raw)
+
+# Basic prep: ensure date is Date, cancellations numeric, and day_of_week as ordered factor
+reservations <- reservations_raw %>%
+  mutate(
+    date = as.Date(date),
+    day_of_week = factor(weekdays(date),
+      levels = c("Sunday", "Monday", "Tuesday", "Wednesday",
+      "Thursday", "Friday", "Saturday"),
+    ordered = TRUE), cancellations = as.numeric(cancellations)) %>%
+drop_na(day_of_week, cancellations)
+
+glimpse(reservations)
+summary(reservations$cancellations)
+
+```
+```{r}
+calc_r2 <- function(actual, predicted) {
+  1 - sum((actual - predicted)^2) / sum((actual - mean(actual))^2)
+}
+
+calc_mae <- function(actual, predicted) {
+  mean(abs(actual - predicted))
+}
+```
+
+# 70/30 Train / Test Split
+
+We hold out the most recent 30% of days as a test set, and train on the earlier 70%.
+
+```{r}
+n <- nrow(reservations)
+n_train <- floor(0.7 * n)
+
+reservations <- reservations %>%
+arrange(date)
+
+train_data <- reservations[1:n_train, ]
+test_data  <- reservations[(n_train + 1):n, ]
+
+nrow(train_data); nrow(test_data)
+
+```
+
+# Model 1: Poisson Regression
+
+We fit a Poisson regression to model daily cancellations as a function of day of week.
+
+```{r}
+pois_model <- glm(cancellations ~ day_of_week, family = poisson(link = "log"), data = train_data)
+summary(pois_model)
+
+test_data <- test_data %>%
+  mutate(pred_pois = predict(pois_model, newdata = ., type = "response"))
+
+rmse_pois <- sqrt(mean((test_data$cancellations - test_data$pred_pois)^2))
+r2_pois   <- calc_r2(test_data$cancellations, test_data$pred_pois)
+mae_pois  <- calc_mae(test_data$cancellations, test_data$pred_pois)
+
+```
+
+## Poisson Model: Actual vs Predicted
+
+We compare actual vs predicted cancellations over time on the test set.
+
+```{r}
+test_data %>%
+  dplyr::select(date, cancellations, pred_pois) %>%
+  pivot_longer(
+    cols = c(cancellations, pred_pois),
+    names_to = "series",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = date, y = value, linetype = series)) +
+  geom_line() +
+  labs(
+    title = "Poisson Model: Actual vs Predicted Cancellations (Test Set)",
+    x = "Date",
+    y = "Cancellations",
+    linetype = "Series"
+  ) +
+  theme_minimal()
+```
+
+# Model 2: Random Forest
+
+We fit a random forest regression using day of week to predict cancellations.
+
+```{r}
+rf_model <- randomForest(
+  cancellations ~ day_of_week,
+  data = train_data,
+  ntree = 500,
+  importance = TRUE
+  )
+
+print(rf_model)
+importance(rf_model)
+
+test_data <- test_data %>%
+  mutate(
+    pred_rf = predict(rf_model, newdata = .)
+  )
+
+rmse_rf <- sqrt(mean((test_data$cancellations - test_data$pred_rf)^2))
+r2_rf   <- calc_r2(test_data$cancellations, test_data$pred_rf)
+mae_rf  <- calc_mae(test_data$cancellations, test_data$pred_rf)
+```
+
+## Random Forest: Actual vs Predicted
+
+We visualize how the random forest predictions compare to actuals.
+
+```{r}
+test_data %>%
+  dplyr::select(date, cancellations, pred_rf) %>%
+  pivot_longer(
+    cols = c(cancellations, pred_rf),
+    names_to = "series",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = date, y = value, linetype = series)) +
+  geom_line() +
+  labs(
+    title = "Random Forest: Actual vs Predicted Cancellations (Test Set)",
+    x = "Date",
+    y = "Cancellations",
+    linetype = "Series"
+  ) +
+  theme_minimal()
+```
+
+# Model 3: Gradient Boosting Machine (GBM)
+
+We fit a GBM with a Poisson distribution to model daily cancellations from day of week.
+
+```{r}
+train_gbm <- train_data %>%
+  mutate(cancellations = as.numeric(cancellations))
+
+gbm_model <- gbm(
+  formula = cancellations ~ day_of_week,
+  data = train_gbm,
+  distribution = "poisson",
+  n.trees = 3000,
+  interaction.depth = 2,
+  shrinkage = 0.01,
+  bag.fraction = 0.7,
+  train.fraction = 1.0,
+  n.minobsinnode = 5,
+  cv.folds = 5,
+  verbose = FALSE
+)
+
+best_iter <- gbm.perf(gbm_model, method = "cv")
+
+best_iter
+summary(gbm_model)
+
+test_data <- test_data %>%
+  mutate(
+    pred_gbm = predict(
+    gbm_model,
+    newdata = .,
+    n.trees = best_iter,
+    type = "response"
+  )
+)
+
+rmse_gbm <- sqrt(mean((test_data$cancellations - test_data$pred_gbm)^2))
+r2_gbm   <- calc_r2(test_data$cancellations, test_data$pred_gbm)
+mae_gbm  <- calc_mae(test_data$cancellations, test_data$pred_gbm)
+
+```
+
+## GBM: Actual vs Predicted
+
+We plot GBM predictions vs actual cancellations over time on the test set.
+
+```{r}
+test_data %>%
+  dplyr::select(date, cancellations, pred_gbm) %>%
+  pivot_longer(
+    cols = c(cancellations, pred_gbm),
+    names_to = "series",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = date, y = value, linetype = series)) +
+  geom_line() +
+  labs(
+    title = "GBM (Poisson): Actual vs Predicted Cancellations (Test Set)",
+    x = "Date",
+    y = "Cancellations",
+    linetype = "Series"
+  ) +
+  theme_minimal()
+```
+
+# Compare Model Performance
+
+We summarize RMSE, R-squared, and MAE for each model to compare accuracy.
+
+```{r}
+metrics_table <- tibble(
+  Model = c("Poisson Regression", "Random Forest", "GBM (Poisson)"),
+  RMSE  = c(rmse_pois, rmse_rf, rmse_gbm),
+  R2    = c(r2_pois, r2_rf, r2_gbm),
+  MAE   = c(mae_pois, mae_rf, mae_gbm)
+)
+
+kable(metrics_table, digits = 3,
+      caption = "Model Performance: RMSE, R², and MAE on Test Set")
+```
+
+# Future Date Predict
+
+We predict the number of cancellations for specific future dates with all three models.
+
+```{r}
+future_df <- tibble(
+  date = as.Date(c("2025-12-02", "2025-12-03"))) %>%
+    mutate(
+      day_of_week = factor(
+        weekdays(date),
+        levels = c("Sunday", "Monday", "Tuesday", "Wednesday",
+        "Thursday", "Friday", "Saturday"),
+      ordered = TRUE
+    )
+  )
+
+future_df <- future_df %>%
+  mutate(
+    pred_pois = predict(pois_model, newdata = ., type = "response"),
+    pred_rf   = predict(rf_model,  newdata = .),
+    pred_gbm  = predict(gbm_model, newdata = ., n.trees = best_iter,
+    type = "response")
+  )
+
+kable(
+  future_df,
+  digits = 2,
+  caption = "Predicted number of cancellations for future dates"
+)
+```
+
